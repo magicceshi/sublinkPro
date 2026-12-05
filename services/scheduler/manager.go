@@ -1,8 +1,11 @@
 package scheduler
 
 import (
+	"math/rand"
 	"regexp"
+	"strconv"
 	"strings"
+	"sublink/config"
 	"sublink/models"
 	"sublink/utils"
 	"sync"
@@ -11,11 +14,18 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+// DefaultAirportCronExpr 历史默认更新时间表达式（每 12 小时整点）。
+// cron 表达式为空或等于该表达式的机场视为“每日随机时刻”模式：
+// 每天在配置窗口内随机抽取一个时刻执行一次，每天重新抽取。
+// 需要精确按 cron 执行时，请填写其他表达式（例如 0 0,12 * * *）。
+const DefaultAirportCronExpr = "0 */12 * * *"
+
 // SchedulerManager 定时任务管理器
 type SchedulerManager struct {
 	cron          *cron.Cron
 	jobs          map[int]cron.EntryID // 存储任务ID和cron EntryID的映射
 	nodeCheckJobs map[int]cron.EntryID
+	randomTimers  map[int]*time.Timer // 每日随机时刻任务（机场订阅默认更新时间模式）
 	mutex         sync.RWMutex
 }
 
@@ -30,7 +40,8 @@ func GetSchedulerManager() *SchedulerManager {
 			cron: cron.New(cron.WithParser(cron.NewParser(
 				cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow,
 			))),
-			jobs: make(map[int]cron.EntryID),
+			jobs:         make(map[int]cron.EntryID),
+			randomTimers: make(map[int]*time.Timer),
 		}
 	})
 	return globalScheduler
@@ -58,6 +69,10 @@ func (sm *SchedulerManager) ReloadFromDatabase() error {
 	for id, entryID := range sm.nodeCheckJobs {
 		sm.cron.Remove(entryID)
 		delete(sm.nodeCheckJobs, id)
+	}
+	for id, timer := range sm.randomTimers {
+		timer.Stop()
+		delete(sm.randomTimers, id)
 	}
 	sm.mutex.Unlock()
 
@@ -130,8 +145,20 @@ func (sm *SchedulerManager) LoadFromDatabase() error {
 
 // AddJob 添加定时任务
 func (sm *SchedulerManager) AddJob(schedulerID int, cronExpr string, jobFunc func(int, string, string), id int, url string, subName string) error {
+	// 默认更新时间模式：每天在随机时刻执行一次（每天重新随机）
+	if isRandomTimeMode(cronExpr) {
+		sm.scheduleRandomTimeJob(schedulerID, url, subName)
+		return nil
+	}
+
 	sm.mutex.Lock()
 	defer sm.mutex.Unlock()
+
+	// 清理可能存在的每日随机时刻任务
+	if timer, exists := sm.randomTimers[schedulerID]; exists {
+		timer.Stop()
+		delete(sm.randomTimers, schedulerID)
+	}
 
 	// 清理Cron表达式
 	cleanCronExpr := cleanCronExpression(cronExpr)
@@ -182,12 +209,39 @@ func (sm *SchedulerManager) RemoveJob(schedulerID int) {
 		delete(sm.jobs, schedulerID)
 		utils.Info("成功删除定时任务 - ID: %d", schedulerID)
 	}
+	if timer, exists := sm.randomTimers[schedulerID]; exists {
+		timer.Stop()
+		delete(sm.randomTimers, schedulerID)
+		utils.Info("成功删除每日随机时刻任务 - ID: %d", schedulerID)
+	}
 }
 
 // UpdateJob 更新定时任务
 func (sm *SchedulerManager) UpdateJob(schedulerID int, cronExpr string, enabled bool, url string, subName string) error {
+	if !enabled {
+		sm.RemoveJob(schedulerID)
+		sm.mutex.Lock()
+		defer sm.mutex.Unlock()
+		// 如果禁用，清除下次运行时间
+		sm.updateRunTime(schedulerID, nil, nil)
+		utils.Info("任务已禁用 - ID: %d", schedulerID)
+		return nil
+	}
+
+	// 默认更新时间模式：每天在随机时刻执行一次（每天重新随机）
+	if isRandomTimeMode(cronExpr) {
+		sm.scheduleRandomTimeJob(schedulerID, url, subName)
+		return nil
+	}
+
 	sm.mutex.Lock()
 	defer sm.mutex.Unlock()
+
+	// 清理可能存在的每日随机时刻任务
+	if timer, exists := sm.randomTimers[schedulerID]; exists {
+		timer.Stop()
+		delete(sm.randomTimers, schedulerID)
+	}
 
 	// 清理Cron表达式，去除多余空格
 	cleanCronExpr := cleanCronExpression(cronExpr)
@@ -198,36 +252,29 @@ func (sm *SchedulerManager) UpdateJob(schedulerID int, cronExpr string, enabled 
 		delete(sm.jobs, schedulerID)
 	}
 
-	// 如果启用，添加新任务
-	if enabled {
-		entryID, err := sm.cron.AddFunc(cleanCronExpr, func() {
-			// 执行完成后记录本次运行时间
-			ExecuteSubscriptionTask(schedulerID, url, subName)
+	entryID, err := sm.cron.AddFunc(cleanCronExpr, func() {
+		// 执行完成后记录本次运行时间
+		ExecuteSubscriptionTask(schedulerID, url, subName)
 
-			// 计算下次运行时间
-			nextTime := sm.getNextRunTime(cleanCronExpr)
-
-			// 更新数据库中的运行时间
-			sm.updateRunTime(schedulerID, new(time.Now()), nextTime)
-		})
-
-		if err != nil {
-			utils.Error("更新定时任务失败 - ID: %d, Cron: %s, Error: %v", schedulerID, cleanCronExpr, err)
-			return err
-		}
-
-		sm.jobs[schedulerID] = entryID
-
-		// 计算并设置下次运行时间
+		// 计算下次运行时间
 		nextTime := sm.getNextRunTime(cleanCronExpr)
-		sm.updateRunTime(schedulerID, nil, nextTime)
 
-		utils.Info("成功更新定时任务 - ID: %d, Cron: %s, 下次运行: %v", schedulerID, cleanCronExpr, nextTime)
-	} else {
-		// 如果禁用，清除下次运行时间
-		sm.updateRunTime(schedulerID, nil, nil)
-		utils.Info("任务已禁用 - ID: %d", schedulerID)
+		// 更新数据库中的运行时间
+		sm.updateRunTime(schedulerID, new(time.Now()), nextTime)
+	})
+
+	if err != nil {
+		utils.Error("更新定时任务失败 - ID: %d, Cron: %s, Error: %v", schedulerID, cleanCronExpr, err)
+		return err
 	}
+
+	sm.jobs[schedulerID] = entryID
+
+	// 计算并设置下次运行时间
+	nextTime := sm.getNextRunTime(cleanCronExpr)
+	sm.updateRunTime(schedulerID, nil, nextTime)
+
+	utils.Info("成功更新定时任务 - ID: %d, Cron: %s, 下次运行: %v", schedulerID, cleanCronExpr, nextTime)
 
 	return nil
 }
@@ -240,6 +287,114 @@ func cleanCronExpression(cronExpr string) string {
 	re := regexp.MustCompile(`\s+`)
 	cleaned = re.ReplaceAllString(cleaned, " ")
 	return cleaned
+}
+
+// isRandomTimeMode 判断机场是否使用“每日随机时刻”模式：
+// cron 表达式为空或等于历史默认值（0 */12 * * *）时启用；
+// 自定义 cron 表达式仍按原样精确调度。
+func isRandomTimeMode(cronExpr string) bool {
+	c := cleanCronExpression(cronExpr)
+	return c == "" || c == DefaultAirportCronExpr
+}
+
+// parseHHMM 把 "HH:MM" 解析为当日分钟数 [0, 1439]，非法时回退默认值
+func parseHHMM(s string, def int) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return def
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 {
+		return def
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return def
+	}
+	return h*60 + m
+}
+
+// randomWindowMinutes 返回配置的随机时间窗口 [start, end]（当日分钟数，含端点）
+func randomWindowMinutes() (int, int) {
+	cfg := config.Get()
+	start := parseHHMM(cfg.AirportUpdateRandomWindowStart, 0)
+	end := parseHHMM(cfg.AirportUpdateRandomWindowEnd, 23*60+59)
+	if end < start {
+		start, end = end, start
+	}
+	return start, end
+}
+
+// nextRandomRunTime 计算“每日随机时刻”的下次运行时间：
+// 在配置窗口内均匀抽取一个当日时刻，每天重新抽取；
+// 当天已运行过、或抽取的时刻已过，则安排到明天（重新抽取）。
+func nextRandomRunTime(lastRun *time.Time) *time.Time {
+	start, end := randomWindowMinutes()
+	now := time.Now()
+	span := end - start + 1
+	draw := func(day time.Time) time.Time {
+		offset := start + rand.Intn(span)
+		return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).
+			Add(time.Duration(offset) * time.Minute)
+	}
+
+	t := draw(now)
+	alreadyRanToday := lastRun != nil &&
+		lastRun.Year() == now.Year() && lastRun.YearDay() == now.YearDay()
+	if alreadyRanToday || !t.After(now) {
+		t = draw(now.AddDate(0, 0, 1))
+	}
+	return &t
+}
+
+// scheduleRandomTimeJob 注册/重注册“每日随机时刻”任务（自动清理旧任务）
+func (sm *SchedulerManager) scheduleRandomTimeJob(schedulerID int, url string, subName string) {
+	sm.mutex.Lock()
+	defer sm.mutex.Unlock()
+
+	// 清理可能存在的旧 cron 任务
+	if entryID, exists := sm.jobs[schedulerID]; exists {
+		sm.cron.Remove(entryID)
+		delete(sm.jobs, schedulerID)
+	}
+
+	// 参考上次运行时间，保证每天只运行一次
+	var lastRun *time.Time
+	if airport, err := models.GetAirportByID(schedulerID); err == nil {
+		lastRun = airport.LastRunTime
+	}
+	next := nextRandomRunTime(lastRun)
+	sm.registerRandomTimerLocked(schedulerID, url, subName, next, lastRun)
+}
+
+// registerRandomTimerLocked 按给定时刻注册一次性定时器（调用方需持有锁）。
+// 到达时刻后执行订阅更新，并为明天重新随机抽取时刻（每天重新随机）。
+func (sm *SchedulerManager) registerRandomTimerLocked(schedulerID int, url string, subName string, next *time.Time, lastRun *time.Time) {
+	// 清理旧定时器
+	if timer, exists := sm.randomTimers[schedulerID]; exists {
+		timer.Stop()
+		delete(sm.randomTimers, schedulerID)
+	}
+
+	delay := time.Until(*next)
+	if delay < 0 {
+		delay = 0
+	}
+	sm.randomTimers[schedulerID] = time.AfterFunc(delay, func() {
+		ExecuteSubscriptionTask(schedulerID, url, subName)
+
+		now := time.Now()
+		nextNext := nextRandomRunTime(&now) // 每天重新随机
+		sm.updateRunTime(schedulerID, &now, nextNext)
+
+		sm.mutex.Lock()
+		sm.registerRandomTimerLocked(schedulerID, url, subName, nextNext, &now)
+		sm.mutex.Unlock()
+	})
+
+	sm.updateRunTime(schedulerID, lastRun, next)
+	utils.Info("注册每日随机时刻任务 - ID: %d, Name: %s, 下次运行: %v", schedulerID, subName, next)
 }
 
 // getNextRunTime 计算下次运行时间

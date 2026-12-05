@@ -33,6 +33,11 @@ const (
 	DefaultLogLevel         = "info"
 	DefaultConfigFile       = "config.yaml"
 	DefaultCaptchaMode      = CaptchaModeTraditional // 默认传统验证码
+
+	// 机场订阅定时更新“每日随机时刻”窗口（HH:MM，默认全天）
+	// 使用默认更新时间的机场每天在窗口内随机抽取一个时刻执行一次，每天重新抽取
+	DefaultAirportUpdateRandomWindowStart = "00:00"
+	DefaultAirportUpdateRandomWindowEnd   = "23:59"
 )
 
 var DefaultTrustedProxies = []string{
@@ -75,6 +80,10 @@ type AppConfig struct {
 	MFAResetSecret     string   `yaml:"-"`
 
 	localAPIEncryptionKey string
+	// 机场订阅定时更新“每日随机时刻”窗口（HH:MM）
+	// 使用默认更新时间的机场每天在窗口内随机抽取一个时刻执行一次，每天重新抽取
+	AirportUpdateRandomWindowStart string `yaml:"airport_update_random_window_start"` // 随机窗口起始（HH:MM）
+	AirportUpdateRandomWindowEnd   string `yaml:"airport_update_random_window_end"`   // 随机窗口结束（HH:MM）
 }
 
 // CommandLineConfig 命令行配置（仅存储用户指定的值）
@@ -507,6 +516,8 @@ func applyDefaults(cfg *AppConfig) {
 	cfg.WebBasePath = "" // 默认为空，表示根路径
 	cfg.TrustedProxies = append([]string(nil), DefaultTrustedProxies...)
 	cfg.MFAResetSecret = ""
+	cfg.AirportUpdateRandomWindowStart = DefaultAirportUpdateRandomWindowStart
+	cfg.AirportUpdateRandomWindowEnd = DefaultAirportUpdateRandomWindowEnd
 }
 
 // buildBaseConfigInternal 构建不依赖数据库的基础配置
@@ -598,6 +609,13 @@ func loadFromFileInternal(cfg *AppConfig, configPath string) {
 	if fileCfg.TrustedProxies != nil {
 		cfg.TrustedProxies = normalizeTrustedProxies(fileCfg.TrustedProxies)
 	}
+	// 机场订阅定时更新“每日随机时刻”窗口
+	if fileCfg.AirportUpdateRandomWindowStart != "" {
+		cfg.AirportUpdateRandomWindowStart = fileCfg.AirportUpdateRandomWindowStart
+	}
+	if fileCfg.AirportUpdateRandomWindowEnd != "" {
+		cfg.AirportUpdateRandomWindowEnd = fileCfg.AirportUpdateRandomWindowEnd
+	}
 }
 
 // loadFromEnvInternal 从环境变量加载（内部使用，不获取锁）
@@ -676,6 +694,13 @@ func loadFromEnvInternal(cfg *AppConfig) {
 	}
 	if trustedProxies, ok := os.LookupEnv(envPrefix + "TRUSTED_PROXIES"); ok {
 		cfg.TrustedProxies = normalizeTrustedProxies(strings.Split(trustedProxies, ","))
+	}
+	// 机场订阅定时更新“每日随机时刻”窗口（HH:MM）
+	if v := os.Getenv(envPrefix + "AIRPORT_UPDATE_RANDOM_WINDOW_START"); v != "" {
+		cfg.AirportUpdateRandomWindowStart = v
+	}
+	if v := os.Getenv(envPrefix + "AIRPORT_UPDATE_RANDOM_WINDOW_END"); v != "" {
+		cfg.AirportUpdateRandomWindowEnd = v
 	}
 }
 
