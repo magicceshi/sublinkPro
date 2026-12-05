@@ -379,6 +379,8 @@ func printHelp() {
   SUBLINK_LOGIN_BAN_DURATION 登录封禁时间(分钟) (默认: 10)
   SUBLINK_WEB_BASE_PATH      前端访问基础路径 (站点隐藏)
   SUBLINK_ADMIN_PASSWORD     初始管理员密码 (首次启动时设置)
+  SUBLINK_AIRPORT_UPDATE_RANDOM_WINDOW_START 机场订阅每日随机更新窗口起(HH:MM, 默认: 00:00)
+  SUBLINK_AIRPORT_UPDATE_RANDOM_WINDOW_END   机场订阅每日随机更新窗口止(HH:MM, 默认: 23:59)
 
 配置优先级:
   命令行参数 > 环境变量 > 配置文件 > 数据库 > 默认值

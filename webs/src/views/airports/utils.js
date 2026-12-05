@@ -117,7 +117,7 @@ export const USER_AGENT_OPTIONS = [
   { label: 'clash.meta', value: 'clash.meta' },
   { label: 'clash', value: 'clash' },
   { label: 'v2ray', value: 'v2ray' },
-  { label: 'clash-verge/v1.5.1', value: 'clash-verge/v1.5.1' }
+  { label: 'clash-verge/v2.5.10', value: 'clash-verge/v2.5.10' }
 ];
 
 // 格式化字节为人类可读格式
