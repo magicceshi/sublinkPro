@@ -1,0 +1,87 @@
+name: Sync upstream (auto rebase)
+
+# 定时把 upstream/main 同步进 random-daily 分支，成功后自动触发镜像构建
+on:
+  schedule:
+    - cron: "0 */6 * * *" # 每 6 小时（UTC 0/6/12/18 点 = 北京 8/14/20/2 点）
+  workflow_dispatch: # 也可在 Actions 页手动触发
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout random-daily
+        uses: actions/checkout@v4
+        with:
+          ref: random-daily
+          fetch-depth: 0 # 完整历史，rebase 需要
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/ZeroDeng01/sublinkPro.git
+          git fetch upstream main --tags
+
+      - name: Rebase onto upstream/main
+        id: rebase
+        run: |
+          OLD=$(git rev-parse HEAD)
+          echo "old=$OLD" >> "$GITHUB_OUTPUT"
+          if ! git rebase upstream/main; then
+            git rebase --abort || true
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "::error::random-daily 与 upstream/main 存在冲突，需人工 rebase"
+            exit 1
+          fi
+          NEW=$(git rev-parse HEAD)
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+          if [ "$OLD" = "$NEW" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "已是最新，无需推送"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "rebase 完成: $OLD -> $NEW"
+          fi
+
+      - name: Push random-daily
+        if: steps.rebase.outputs.changed == 'true'
+        run: git push --force-with-lease origin random-daily
+
+      - name: Trigger image build
+        # workflow 内的 push 不会触发 push 事件（GitHub 防递归），
+        # 显式 dispatch 构建流水线（GITHUB_TOKEN 触发 workflow_dispatch 是允许的）
+        if: steps.rebase.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run docker-publish.yml --ref random-daily
+
+      - name: Create issue on conflict
+        if: failure() && steps.rebase.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY=$(cat <<'EOF'
+          定时同步任务发现 `random-daily` 与 `upstream/main` 存在冲突，需要人工处理：
+
+          ```bash
+          git fetch upstream
+          git checkout random-daily
+          git rebase upstream/main
+          # 解决冲突后
+          git push -f origin random-daily
+          ```
+
+          处理完成后镜像构建会随推送自动进行。
+          EOF
+          )
+          gh issue create \
+            --title "上游同步冲突：random-daily 需人工 rebase" \
+            --body "$BODY" || echo "issue 创建失败（可能已存在），请查看 Actions 运行记录"
