@@ -7,7 +7,6 @@ on:
   workflow_dispatch: # 也可在 Actions 页手动触发
 
 permissions:
-  contents: write
   issues: write
 
 jobs:
@@ -29,7 +28,7 @@ jobs:
       - name: Fetch upstream
         run: |
           git remote add upstream https://github.com/ZeroDeng01/sublinkPro.git
-          git fetch upstream main --tags
+          git fetch upstream main
 
       - name: Rebase onto upstream/main
         id: rebase
@@ -56,26 +55,39 @@ jobs:
         if: steps.rebase.outputs.changed == 'true'
         run: git push --force-with-lease origin random-daily
 
-      - name: Create issue on conflict
-        if: failure() && steps.rebase.outputs.conflict == 'true'
+      - name: Report failure
+        if: failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFLICT: ${{ steps.rebase.outputs.conflict }}
         run: |
-          BODY=$(cat <<'EOF'
-          定时同步任务发现 `random-daily` 与 `upstream/main` 存在冲突，需要人工处理：
-
-          ```bash
-          git fetch upstream
-          git checkout random-daily
-          git rebase upstream/main
-          # 解决冲突后
-          git push -f origin random-daily
-          ```
-
-          处理完成后镜像构建会随推送自动进行。
-          EOF
-          )
-          gh issue create \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "上游同步冲突：random-daily 需人工 rebase" \
-            --body "$BODY" || echo "issue 创建失败（可能已存在），请查看 Actions 运行记录"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [ "$CONFLICT" = "true" ]; then
+            TITLE="上游同步冲突：random-daily 需人工 rebase"
+            BODY=$(printf '%s\n' \
+              '定时同步任务发现 `random-daily` 与 `upstream/main` 存在冲突，需要人工处理：' \
+              '' \
+              '```bash' \
+              'git fetch upstream' \
+              'git checkout random-daily' \
+              'git rebase upstream/main' \
+              '# 解决冲突后' \
+              'git push -f origin random-daily' \
+              '```' \
+              '' \
+              "本次运行：${RUN_URL}" \
+              '处理完成后镜像构建会随推送自动进行。')
+          else
+            TITLE="上游同步失败：random-daily 自动同步未完成"
+            BODY=$(printf '%s\n' \
+              '自动同步工作流执行失败，请查看运行记录排查（常见原因：SYNC_PAT 过期或权限不足、推送被拒等）：' \
+              '' \
+              "$RUN_URL")
+          fi
+          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+            --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n 1)
+          if [ -n "$EXISTING" ]; then
+            echo "已有同类 open issue #$EXISTING，跳过创建"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          fi

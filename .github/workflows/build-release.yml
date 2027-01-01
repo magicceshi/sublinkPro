@@ -6,6 +6,9 @@ on:
       - 'v*'
     branches-ignore:
       - 'dependabot/**'
+      # 本 fork 不使用上游预览发布流水线，避免 main / random-daily 推送空跑
+      - 'main'
+      - 'random-daily'
     paths-ignore:
       # 文档文件（不包括 skills/sublinkpro，它会被嵌入到二进制文件中）
       - '*.md'
