@@ -20,6 +20,7 @@ jobs:
         with:
           ref: random-daily
           fetch-depth: 0 # 完整历史，rebase 需要
+          token: ${{ secrets.SYNC_PAT }}
 
       - name: Configure git
         run: |
