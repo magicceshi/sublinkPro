@@ -1,11 +1,32 @@
 name: Build and Push Docker Image
 
-# 触发：push 到 main/random-daily、版本 tag、或手动触发
+# 触发：push 到 random-daily（忽略纯文档/工作流改动）或手动触发
 on:
   push:
-    branches: [main, random-daily]
-    tags: ["v*"]
+    branches: [random-daily]
+    paths-ignore:
+      - '.github/**'
+      - '*.md'
+      - 'docs/**'
+      - '.agents/**'
+      - '.claude/**'
+      - '.codex/**'
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - 'GEMINI.md'
+      - 'CONTRIBUTING.md'
+      - '.vscode/**'
+      - '.idea/**'
+      - '.editorconfig'
+      - '.gitignore'
+      - '.gitattributes'
+      - 'LICENSE'
+      - 'COPYING'
   workflow_dispatch:
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-push:
