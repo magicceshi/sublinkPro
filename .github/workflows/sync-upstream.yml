@@ -84,6 +84,18 @@ jobs:
               '' \
               "$RUN_URL")
           fi
+          HAS_ISSUES=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues' 2>/dev/null || echo false)
+          if [ "$HAS_ISSUES" != "true" ]; then
+            {
+              echo "### 上游同步失败"
+              echo
+              echo "**${TITLE}**"
+              echo
+              echo "${BODY}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "仓库已关闭 Issues，失败详情已写入 Step Summary"
+            exit 0
+          fi
           EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
             --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n 1)
           if [ -n "$EXISTING" ]; then
