@@ -1,6 +1,6 @@
 name: Sync upstream (auto rebase)
 
-# 定时把 upstream/main 同步进 random-daily 分支，成功后自动触发镜像构建
+# 定时把 upstream/main 同步进 random-daily 分支，推送成功后由 push 事件自动触发镜像构建
 on:
   schedule:
     - cron: "0 */6 * * *" # 每 6 小时（UTC 0/6/12/18 点 = 北京 8/14/20/2 点）
@@ -9,7 +9,6 @@ on:
 permissions:
   contents: write
   issues: write
-  actions: write
 
 jobs:
   sync:
@@ -57,14 +56,6 @@ jobs:
         if: steps.rebase.outputs.changed == 'true'
         run: git push --force-with-lease origin random-daily
 
-      - name: Trigger image build
-        # workflow 内的 push 不会触发 push 事件（GitHub 防递归），
-        # 显式 dispatch 构建流水线（GITHUB_TOKEN 触发 workflow_dispatch 是允许的）
-        if: steps.rebase.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run docker-publish.yml --ref random-daily
-
       - name: Create issue on conflict
         if: failure() && steps.rebase.outputs.conflict == 'true'
         env:
@@ -85,5 +76,6 @@ jobs:
           EOF
           )
           gh issue create \
+            --repo "$GITHUB_REPOSITORY" \
             --title "上游同步冲突：random-daily 需人工 rebase" \
             --body "$BODY" || echo "issue 创建失败（可能已存在），请查看 Actions 运行记录"
